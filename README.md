@@ -18,6 +18,27 @@ The model can *ask* for a payment. It cannot move money by itself:
 4. The agent reports only what the tool returns: a real testnet
    transaction hash, or the exact policy reasons it was blocked.
 
+## Features
+
+- **Guarded payments** — `check_policy` + human-approved `pay`, as above.
+- **Remittance quote** (`quote_remittance`, read-only) — asks Horizon
+  strict-receive path finding for the cheapest route to deliver an
+  amount (XLM or testnet USDC), compares it with a direct payment,
+  and explains the route and cost in plain English. If no path
+  exists, it says so — rates are never invented. It also warns when
+  the destination has no trustline for the destination asset.
+- **Invoice verification** (`verify_invoice` + `pay_invoice`) — parses
+  a JSON or simple `key: value` text invoice, then verifies
+  deterministically: required fields present (missing = blocked,
+  never guessed), payee on the allowlist, amount within policy
+  limits, valid address, due date not past, XLM only. `pay_invoice`
+  pays through the same guardrails only when the verdict is `ready`.
+
+```bash
+python app.py "Quote delivering 1 USDC to the allowlisted receiver, paying in XLM"
+python app.py "Verify this invoice and pay it if ready: {\"invoice_id\":\"INV-1\",\"payee\":\"G...\",\"amount\":1.0,\"asset\":\"XLM\",\"due_date\":\"2026-12-20\"}"
+```
+
 ## Proof (Stellar testnet, 13 Dec 2026)
 
 - ✅ 1 XLM to the allowlisted receiver:
@@ -25,6 +46,13 @@ The model can *ask* for a payment. It cannot move money by itself:
   ledger 6224291
 - ⛔ 50 XLM: blocked — exceeds per-payment and daily limits
 - ⛔ 1 XLM to a non-allowlist address: blocked — not on the allowlist
+- 💱 Quote: delivering 1 USDC costs 0.420986 XLM via Horizon path
+  finding (13 Dec 2026), with a warning that the receiver has no
+  USDC trustline yet
+- 🧾 Invoice INV-2026-001 verified `ready` and paid 1 XLM:
+  [`85e52682…cc82b`](https://stellar.expert/explorer/testnet/tx/85e5268237417a957595ab44f14e5efc2b5c503ce5c7e78ea6b91375a25cc82b),
+  ledger 6225986; a non-allowlist 50 XLM invoice was blocked with
+  exact reasons
 
 ## Install
 
@@ -55,9 +83,9 @@ answers the approval prompt for CI or a recorded demo.
 
 ## Demo
 
-Animated demo (2:01): [payguard-demo-animated.mp4](payguard-demo-animated.mp4)
-
-Three acts, all run live on Stellar testnet: 1 XLM to the allowlisted receiver succeeds (tx 4126cdffa11b5cc15f3c7cc268b04aec3da36eae60415bc6885b383686084e13, ledger 6225294); 50 XLM is blocked by the per-payment and daily limits; 1 XLM to a non-allowlist address is blocked by the allowlist.
+Demo video (2:01): [payguard-demo-animated.mp4](payguard-demo-animated.mp4)
+— a payment that succeeds on testnet, then two payments the
+guardrails refuse (over-limit and non-allowlist).
 
 ## Tests
 

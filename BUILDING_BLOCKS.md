@@ -56,3 +56,19 @@ We searched the OpenMinion issue tracker before claiming anything.
   model remembering to check.
 - Duplicate-check your bug reports before filing; the tracker moves
   fast during a hackathon.
+
+## Update 13 Dec 2026 — quote + invoice modules
+
+- Added `quote_remittance` (READ_ONLY): Horizon
+  `strict_receive_paths` via stellar-sdk. Live testnet result:
+  1 USDC = 0.420986 XLM source amount; receiver trustline absence
+  detected and warned. No-path case returns an honest `no_path`
+  instead of a rate.
+- Added `verify_invoice` (READ_ONLY) + `pay_invoice` (WRITE_SAFE):
+  deterministic parsing/verification, missing fields block, payment
+  reuses `pay` guardrails. Live: INV-2026-001 paid 1 XLM, tx
+  85e5268237417a957595ab44f14e5efc2b5c503ce5c7e78ea6b91375a25cc82b,
+  ledger 6225986.
+- Finding: adding READ_ONLY tools alongside a forced first tool
+  needed explicit instruction ordering (quote/verify before pay);
+  the model otherwise reaches for `pay` directly.
