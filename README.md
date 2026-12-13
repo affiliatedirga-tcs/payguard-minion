@@ -2,9 +2,10 @@
 
 **An OpenMinion agent that pays on Stellar — inside a cage.**
 
-Built for **Cortensor Hackathon #5** (OpenMinion Builder Challenge).
-As of 13 Dec 2026, no other Cortensor entry connects OpenMinion to a
-payment network (GitHub search: `openminion stellar` = 0 repos).
+Built for **Cortensor Hackathon #5** (OpenMinion Builder Challenge)
+and **Stellar Hacks: Full Orbit**. As of 13 Dec 2026, no other
+Cortensor entry connects OpenMinion to a payment network (GitHub
+search: `openminion stellar` = 0 repos; `openminion remittance` = 0).
 
 The model can *ask* for a payment. It cannot move money by itself:
 
@@ -27,6 +28,20 @@ The model can *ask* for a payment. It cannot move money by itself:
   and explains the route and cost in plain English. If no path
   exists, it says so — rates are never invented. It also warns when
   the destination has no trustline for the destination asset.
+- **Path payment execution** (`pay_via_path`, human-approved) — turns
+  the quote into a real strict-receive payment: send XLM, deliver
+  USDC. Policy is enforced on the source amount (what leaves the
+  sender), slippage is capped at 2% via `send_max`, and a missing
+  destination trustline or missing path blocks honestly.
+- **USDC trustlines** (`add_usdc_trustline`) — idempotent trustline
+  setup for Circle's testnet USDC issuer (override with
+  `PAYGUARD_USDC_ISSUER`); trustline status is checked in quotes,
+  path payments, and the dashboard.
+- **Web dashboard** (`dashboard.py`, stdlib only, localhost) — sender
+  balance, policy cage with spent-today meter, trustline status,
+  quote / path-pay / direct-pay / invoice forms, and the audit log.
+  Every payment needs an explicit confirmation tick in the UI and
+  still passes the same server-side policy checks.
 - **Invoice verification** (`verify_invoice` + `pay_invoice`) — parses
   a JSON or simple `key: value` text invoice, then verifies
   deterministically: required fields present (missing = blocked,
@@ -49,6 +64,15 @@ python app.py "Verify this invoice and pay it if ready: {\"invoice_id\":\"INV-1\
 - 💱 Quote: delivering 1 USDC costs 0.420986 XLM via Horizon path
   finding (13 Dec 2026), with a warning that the receiver has no
   USDC trustline yet
+- 🔗 USDC trustlines added live: sender
+  [`b7360f9c…2442`](https://stellar.expert/explorer/testnet/tx/b7360f9c4542bc07c265be3e2b14cd1e4301aa91fad1b8c9960e973f2dd42442)
+  (ledger 6226706), receiver
+  [`f84c75d3…4992`](https://stellar.expert/explorer/testnet/tx/f84c75d31003029fb69b647f29d2fdc7cf572ddc54fd915ef5724d8d88315492)
+  (ledger 6226707)
+- 🚀 Path payment executed: **0.1 USDC delivered for 0.0420992 XLM**
+  (send_max 0.0429412 with 2% slippage cap):
+  [`6abf384c…2db6`](https://stellar.expert/explorer/testnet/tx/6abf384c437a76cc51c6b4580658c6b7a57166e7f0106ccd5d49bc5e4de82db6),
+  ledger 6226708; receiver USDC balance verified 0.1000000 after
 - 🧾 Invoice INV-2026-001 verified `ready` and paid 1 XLM:
   [`85e52682…cc82b`](https://stellar.expert/explorer/testnet/tx/85e5268237417a957595ab44f14e5efc2b5c503ce5c7e78ea6b91375a25cc82b),
   ledger 6225986; a non-allowlist 50 XLM invoice was blocked with
@@ -80,6 +104,19 @@ python app.py "Pay 50 XLM to the allowlisted receiver"   # watch it refuse
 
 Any OpenMinion-supported provider works. `--auto-approve yes|no`
 answers the approval prompt for CI or a recorded demo.
+
+### Dashboard (no model needed)
+
+```bash
+export PAYGUARD_SENDER_SECRET=S...        # testnet only
+export PAYGUARD_ALLOWLIST=G...
+python dashboard.py                       # http://127.0.0.1:8765
+```
+
+Localhost only, stdlib `http.server`, no extra dependencies. Quote
+and invoice verification are read-only; payments require ticking an
+explicit confirmation box and still pass allowlist/limit policy
+server-side. Secrets never reach the page.
 
 ## Demo
 

@@ -72,3 +72,28 @@ We searched the OpenMinion issue tracker before claiming anything.
 - Finding: adding READ_ONLY tools alongside a forced first tool
   needed explicit instruction ordering (quote/verify before pay);
   the model otherwise reaches for `pay` directly.
+
+## Update 13 Dec 2026 — dashboard, path payment, USDC trustline
+
+Stellar Full Orbit polish package:
+
+- `dashboard.py`: stdlib-only local web UI (127.0.0.1:8765) — balance,
+  policy cage + spent-today meter, trustline status, quote/path-pay/
+  direct-pay/invoice forms, audit log table. Payments require an
+  explicit confirmation tick; policy enforced server-side via the
+  same `app.py` functions the agent tools call. Verified live:
+  state/quote endpoints, unconfirmed payment rejected with 400.
+- `pay_via_path` (WRITE_SAFE): strict-receive path payment executing
+  the quote. Policy enforced on source amount incl. 2% slippage cap
+  (`send_max`); missing trustline/path blocks with exact reasons;
+  paid amount counts toward the daily limit in the audit log.
+- `add_usdc_trustline` (WRITE_SAFE, idempotent): Circle testnet USDC
+  issuer, env override `PAYGUARD_USDC_ISSUER`.
+- Live proof 13 Dec 2026: sender trustline tx
+  b7360f9c4542bc07c265be3e2b14cd1e4301aa91fad1b8c9960e973f2dd42442
+  (ledger 6226706), receiver trustline tx
+  f84c75d31003029fb69b647f29d2fdc7cf572ddc54fd915ef5724d8d88315492
+  (ledger 6226707), path payment 0.1 USDC for 0.0420992 XLM tx
+  6abf384c437a76cc51c6b4580658c6b7a57166e7f0106ccd5d49bc5e4de82db6
+  (ledger 6226708); receiver USDC balance 0.1000000 verified.
+- Tests: 28 passing (18 prior + 10 new, Horizon mocked).

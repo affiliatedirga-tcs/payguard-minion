@@ -109,13 +109,25 @@ def check_policy(destination: str, amount_xlm: float) -> str:
     return json.dumps(verdict, indent=2)
 
 
+def account_balances(account_id: str) -> list:
+    """Live balances for an account, normalised. No secrets involved."""
+    account = Server(HORIZON).accounts().account_id(account_id).call()
+    return [{
+        "asset": "XLM" if b["asset_type"] == "native"
+                 else b.get("asset_code", b["asset_type"]),
+        "issuer": b.get("asset_issuer"),
+        "balance": b["balance"],
+        "limit": b.get("limit"),
+    } for b in account["balances"]]
+
+
 @tool(min_scope="READ_ONLY", idempotent=True)
 def get_balance() -> str:
-    """Return the sender account's testnet XLM balance."""
+    """Return the sender account's testnet balances (XLM and trustlines)."""
     kp = _sender_keypair()
-    account = Server(HORIZON).accounts().account_id(kp.public_key).call()
-    balances = {b["asset_type"]: b["balance"] for b in account["balances"]}
-    return json.dumps({"account": kp.public_key, "balances": balances})
+    return json.dumps({"account": kp.public_key,
+                       "balances": account_balances(kp.public_key)},
+                      indent=2)
 
 
 @tool(min_scope="WRITE_SAFE", idempotent=False)
@@ -288,6 +300,191 @@ def quote_remittance(destination: str, amount: float,
 
 
 # ---------------------------------------------------------------------------
+# USDC trustlines + path payment execution: the quote becomes a real
+# strict-receive payment. Policy is enforced on the *source* XLM amount
+# (what actually leaves the sender), slippage is capped, and a missing
+# trustline or path fails honestly instead of forcing the payment.
+# ---------------------------------------------------------------------------
+
+def balances_have_trustline(balances: list, asset_code: str) -> bool:
+    """Pure check over normalised or raw Horizon balance entries."""
+    if asset_code == "XLM":
+        return True
+    issuer = KNOWN_ASSETS[asset_code].issuer
+    return any(
+        (b.get("asset") == asset_code or b.get("asset_code") == asset_code)
+        and b.get("issuer", b.get("asset_issuer")) == issuer
+        for b in balances)
+
+
+def trustline_status(account_id: str, asset_code: str = "USDC") -> dict:
+    asset_code = asset_code.upper()
+    try:
+        balances = account_balances(account_id)
+    except Exception as exc:  # account missing / Horizon error
+        return {"account": account_id, "asset": asset_code,
+                "has_trustline": False, "error": str(exc)[:200]}
+    entry = next((b for b in balances if b["asset"] == asset_code), None)
+    return {"account": account_id, "asset": asset_code,
+            "issuer": KNOWN_ASSETS[asset_code].issuer
+            if asset_code != "XLM" else None,
+            "has_trustline": balances_have_trustline(balances, asset_code),
+            "balance": entry["balance"] if entry else None}
+
+
+def ensure_trustline(kp: Keypair, asset_code: str = "USDC") -> dict:
+    """Add a trustline for kp if missing. Idempotent; audited."""
+    asset_code = asset_code.upper()
+    status = trustline_status(kp.public_key, asset_code)
+    if status["has_trustline"]:
+        return {"result": "already_exists", **status}
+    server = Server(HORIZON)
+    source = server.load_account(kp.public_key)
+    tx = (TransactionBuilder(source, Network.TESTNET_NETWORK_PASSPHRASE,
+                             base_fee=100)
+          .append_change_trust_op(KNOWN_ASSETS[asset_code])
+          .set_timeout(60).build())
+    tx.sign(kp)
+    response = server.submit_transaction(tx)
+    _audit({"action": "add_trustline", "account": kp.public_key,
+            "asset": asset_code, "result": "added",
+            "tx_hash": response["hash"], "ledger": response["ledger"]})
+    return {"result": "added", "account": kp.public_key,
+            "asset": asset_code, "tx_hash": response["hash"],
+            "ledger": response["ledger"],
+            "explorer": "https://stellar.expert/explorer/testnet/tx/"
+                        + response["hash"]}
+
+
+@tool(min_scope="WRITE_SAFE", idempotent=True)
+def add_usdc_trustline() -> str:
+    """Add a USDC testnet trustline to the sender account if missing."""
+    return json.dumps(ensure_trustline(_sender_keypair(), "USDC"),
+                      indent=2)
+
+
+def _path_assets(record: dict) -> list:
+    assets = []
+    for hop in record.get("path", []):
+        if hop.get("asset_type") == "native":
+            assets.append(Asset.native())
+        else:
+            assets.append(Asset(hop["asset_code"], hop["asset_issuer"]))
+    return assets
+
+
+def send_max_for(source_amount: float, slippage_pct: float = 2.0) -> float:
+    """Source cap with a small slippage buffer, 7dp Stellar precision."""
+    return round(source_amount * (1 + slippage_pct / 100.0), 7)
+
+
+def pay_via_path_logic(destination: str, amount: float,
+                       dest_asset: str = "USDC",
+                       source_asset: str = "XLM",
+                       slippage_pct: float = 2.0) -> dict:
+    """Execute a strict-receive path payment inside the guardrails.
+
+    Quotes first, enforces policy on the source amount, checks the
+    destination trustline, then submits. Every outcome is audited.
+    """
+    dest_asset, source_asset = dest_asset.upper(), source_asset.upper()
+    problems = []
+    if source_asset != "XLM":
+        problems.append("source asset must be XLM (policy limits are "
+                        "denominated in XLM)")
+    if dest_asset not in KNOWN_ASSETS:
+        problems.append(f"unknown asset {dest_asset}; supported: "
+                        f"{', '.join(sorted(KNOWN_ASSETS))}")
+    if amount <= 0:
+        problems.append("amount must be positive")
+    if problems:
+        _audit({"action": "pay_via_path", "destination": destination,
+                "amount": amount, "dest_asset": dest_asset,
+                "result": "blocked", "reasons": problems})
+        return {"result": "blocked", "reasons": problems}
+
+    server = Server(HORIZON)
+    records = server.strict_receive_paths(
+        source=[KNOWN_ASSETS[source_asset]],
+        destination_asset=KNOWN_ASSETS[dest_asset],
+        destination_amount=str(amount)).call()["_embedded"]["records"]
+    if not records:
+        reasons = [f"Horizon found no path to deliver {amount} "
+                   f"{dest_asset} paying in {source_asset}"]
+        _audit({"action": "pay_via_path", "destination": destination,
+                "amount": amount, "dest_asset": dest_asset,
+                "result": "blocked", "reasons": reasons})
+        return {"result": "blocked", "reasons": reasons}
+    best = min(records, key=lambda r: float(r["source_amount"]))
+    source_amount = float(best["source_amount"])
+    send_max = send_max_for(source_amount, slippage_pct)
+
+    # Policy bites on what leaves the sender, including slippage cap.
+    verdict = policy_check(destination, send_max)
+    reasons = list(verdict["reasons"])
+    if dest_asset != "XLM" and not trustline_status(
+            destination, dest_asset)["has_trustline"]:
+        reasons.append(f"destination has no {dest_asset} trustline; "
+                       "it must add one before receiving")
+    if reasons:
+        _audit({"action": "pay_via_path", "destination": destination,
+                "amount": amount, "dest_asset": dest_asset,
+                "amount_xlm": send_max, "result": "blocked",
+                "reasons": reasons})
+        return {"result": "blocked", "reasons": reasons,
+                "quoted_source_amount": source_amount,
+                "send_max_xlm": send_max}
+
+    kp = _sender_keypair()
+    source = server.load_account(kp.public_key)
+    tx = (TransactionBuilder(source, Network.TESTNET_NETWORK_PASSPHRASE,
+                             base_fee=100)
+          .append_path_payment_strict_receive_op(
+              destination=destination,
+              send_asset=KNOWN_ASSETS[source_asset],
+              send_max=str(send_max),
+              dest_asset=KNOWN_ASSETS[dest_asset],
+              dest_amount=str(amount),
+              path=_path_assets(best))
+          .set_timeout(60).build())
+    tx.sign(kp)
+    try:
+        response = server.submit_transaction(tx)
+    except Exception as exc:
+        _audit({"action": "pay_via_path", "destination": destination,
+                "amount": amount, "dest_asset": dest_asset,
+                "amount_xlm": send_max, "result": "failed",
+                "error": str(exc)[:300]})
+        return {"result": "failed", "error": str(exc)[:300],
+                "quoted_source_amount": source_amount,
+                "send_max_xlm": send_max}
+    _audit({"action": "pay_via_path", "destination": destination,
+            "amount": amount, "dest_asset": dest_asset,
+            "amount_xlm": source_amount, "send_max_xlm": send_max,
+            "result": "paid", "tx_hash": response["hash"],
+            "ledger": response["ledger"]})
+    return {"result": "paid", "destination": destination,
+            "destination_amount": amount, "destination_asset": dest_asset,
+            "quoted_source_amount": source_amount,
+            "send_max_xlm": send_max,
+            "tx_hash": response["hash"], "ledger": response["ledger"],
+            "explorer": "https://stellar.expert/explorer/testnet/tx/"
+                        + response["hash"]}
+
+
+@tool(min_scope="WRITE_SAFE", idempotent=False)
+def pay_via_path(destination: str, amount: float,
+                 dest_asset: str = "USDC") -> str:
+    """Deliver an amount via the cheapest path, paying in XLM.
+
+    Quotes first, enforces policy on the source amount, requires the
+    destination trustline. Human-approved tool.
+    """
+    return json.dumps(
+        pay_via_path_logic(destination, amount, dest_asset), indent=2)
+
+
+# ---------------------------------------------------------------------------
 # Invoice verification (idea #3): parse, verify deterministically, and
 # only then pay through the same guardrails as pay(). Missing fields
 # block the invoice — nothing is guessed or hallucinated.
@@ -430,7 +627,10 @@ def main() -> int:
                 "Stellar testnet inside hard guardrails. Always call "
                 "check_policy before pay. For remittance questions, "
                 "call quote_remittance and report its route, cost, and "
-                "explanation exactly; never invent exchange rates. For "
+                "explanation exactly; never invent exchange rates. To "
+                "actually deliver a quoted amount in another asset, "
+                "call pay_via_path; if it reports a missing trustline, "
+                "say so and do not retry. For "
                 "invoices, call verify_invoice first and only call "
                 "pay_invoice when the verdict is ready; if blocked, "
                 "report the exact reasons. If policy blocks a payment, "
@@ -441,6 +641,7 @@ def main() -> int:
                 f"is: {POLICY['allowlist'] or 'not configured'}."
             ),
             tools=[check_policy, get_balance, pay, quote_remittance,
+                   pay_via_path, add_usdc_trustline,
                    verify_invoice, pay_invoice],
             forced_tools=["check_policy"],
             session_id="payguard-demo",
