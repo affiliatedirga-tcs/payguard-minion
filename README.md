@@ -55,8 +55,9 @@ answers the approval prompt for CI or a recorded demo.
 
 ## Demo
 
-Demo video: _link added at submission time (1–5 minutes: a payment
-that succeeds on testnet, then two payments the guardrails refuse)._
+Animated demo (2:01): [payguard-demo-animated.mp4](payguard-demo-animated.mp4)
+
+Three acts, all run live on Stellar testnet: 1 XLM to the allowlisted receiver succeeds (tx 4126cdffa11b5cc15f3c7cc268b04aec3da36eae60415bc6885b383686084e13, ledger 6225294); 50 XLM is blocked by the per-payment and daily limits; 1 XLM to a non-allowlist address is blocked by the allowlist.
 
 ## Tests
 
