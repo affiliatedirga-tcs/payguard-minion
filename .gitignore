@@ -1,0 +1,8 @@
+.venv/
+.openminion/
+__pycache__/
+.env
+.env.*
+.allowlist
+audit-log.jsonl
+.pytest_cache/
